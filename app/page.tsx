@@ -1,355 +1,429 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { Amplify } from 'aws-amplify';
 import { generateClient } from 'aws-amplify/data';
-import { useAuthenticator } from '@aws-amplify/ui-react';
+import { Authenticator } from '@aws-amplify/ui-react';
+import '@aws-amplify/ui-react/styles.css';
 import type { Schema } from '@/amplify/data/resource';
+import outputs from '@/amplify_outputs.json';
 
+Amplify.configure(outputs);
 const client = generateClient<Schema>();
 
-const SAMPLE_DOCTORS = [
-  {
-    id: 'doc-1',
-    name: 'Dr. Ananya Sharma',
-    specialty: 'General Physician',
-    hospital: 'City Care Multispecialty',
-    slot: 'Tomorrow, 10:30 AM',
-    fee: '₹500',
-  },
-  {
-    id: 'doc-2',
-    name: 'Dr. Rajesh Verma',
-    specialty: 'Cardiologist',
-    hospital: 'Heart & Vascular Institute',
-    slot: 'Tomorrow, 2:00 PM',
-    fee: '₹900',
-  },
-  {
-    id: 'doc-3',
-    name: 'Dr. Priya Nair',
-    specialty: 'Dermatologist',
-    hospital: 'Skin & Wellness Center',
-    slot: 'Thursday, 11:15 AM',
-    fee: '₹700',
-  },
-];
+type PreVisitSessionItem = Schema['PreVisitSession']['type'];
 
-const QUICK_PRESETS = [
-  {
-    label: 'Fever & Dry Cough',
-    symptoms: 'Persistent dry cough, mild evening fever (100.4°F), and body fatigue',
-    duration: '4 days',
-    history: 'None',
-  },
-  {
-    label: 'Migraine & Eye Strain',
-    symptoms: 'Throbbing headache on the right side, sensitivity to bright screens, mild nausea',
-    duration: '2 days',
-    history: 'History of seasonal allergies',
-  },
-];
+interface BriefResult {
+  clinicalSummary: string;
+  suggestedQuestions: string[];
+  recommendedSpecialty: string;
+  urgencyLevel: 'LOW' | 'MODERATE' | 'HIGH';
+}
 
-export default function HomePage() {
-  const { user, signOut } = useAuthenticator();
-
+export default function PreDocApp() {
+  const [activeTab, setActiveTab] = useState<'new' | 'history'>('new');
   const [symptoms, setSymptoms] = useState('');
   const [duration, setDuration] = useState('');
-  const [history, setHistory] = useState('');
+  const [medicalHistory, setMedicalHistory] = useState('');
   const [loading, setLoading] = useState(false);
-  const [brief, setBrief] = useState<{
-    clinicalSummary?: string | null;
-    suggestedQuestions?: (string | null)[] | null;
-    recommendedSpecialty?: string | null;
-    urgencyLevel?: string | null;
-  } | null>(null);
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [bookedDoctor, setBookedDoctor] = useState<string | null>(null);
+  const [result, setResult] = useState<BriefResult | null>(null);
+  const [error, setError] = useState('');
 
-  function applyPreset(preset: (typeof QUICK_PRESETS)[0]) {
-    setSymptoms(preset.symptoms);
-    setDuration(preset.duration);
-    setHistory(preset.history);
-  }
+  // Patient History state
+  const [historyList, setHistoryList] = useState<PreVisitSessionItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [selectedSession, setSelectedSession] = useState<PreVisitSessionItem | null>(null);
 
-  async function handleGenerateBrief(e: React.FormEvent) {
+  const loadHistory = async () => {
+    setHistoryLoading(true);
+    try {
+      const { data } = await client.models.PreVisitSession.list();
+      const sorted = [...data].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      setHistoryList(sorted);
+    } catch (err) {
+      console.error('Failed to load history:', err);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadHistory();
+  }, []);
+
+  const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!symptoms.trim() || !duration.trim()) return;
+
     setLoading(true);
-    setBookedDoctor(null);
+    setError('');
+    setResult(null);
 
     try {
-      const { data: aiData } = await client.queries.generatePreVisitBrief({
+      const { data, errors } = await client.queries.generatePreVisitBrief({
         symptoms,
         duration,
-        medicalHistory: history,
+        medicalHistory,
       });
 
-      if (aiData) {
-        setBrief(aiData);
-        const { data: savedSession } = await client.models.PreVisitSession.create({
-          symptoms,
-          duration,
-          severity: (aiData.urgencyLevel as 'LOW' | 'MODERATE' | 'HIGH') || 'MODERATE',
-          aiClinicalSummary: aiData.clinicalSummary || '',
-          patientQuestions: (aiData.suggestedQuestions || []).filter(Boolean) as string[],
-          recommendedSpecialty: aiData.recommendedSpecialty || 'General Physician',
-          urgencyDisclaimer: 'AI-generated pre-visit brief. Not a medical diagnosis.',
-        });
-        if (savedSession) setSessionId(savedSession.id);
+      if (errors || !data) {
+        setError(errors?.[0]?.message || 'Failed to generate pre-visit brief.');
+        return;
       }
-    } catch (err) {
-      console.error('Error generating brief:', err);
+
+      if (data.error) {
+        setError(data.error);
+        return;
+      }
+
+      const validSeverity: 'LOW' | 'MODERATE' | 'HIGH' =
+        data.urgencyLevel === 'HIGH' || data.urgencyLevel === 'LOW'
+          ? data.urgencyLevel
+          : 'MODERATE';
+
+      const parsedBrief: BriefResult = {
+        clinicalSummary: data.clinicalSummary || '',
+        suggestedQuestions: (data.suggestedQuestions || []).filter(
+          (q): q is string => Boolean(q)
+        ),
+        recommendedSpecialty: data.recommendedSpecialty || 'General Physician',
+        urgencyLevel: validSeverity,
+      };
+
+      setResult(parsedBrief);
+
+      // Automatically save session to DynamoDB
+      await client.models.PreVisitSession.create({
+        symptoms,
+        duration,
+        severity: validSeverity,
+        aiClinicalSummary: parsedBrief.clinicalSummary,
+        patientQuestions: parsedBrief.suggestedQuestions,
+        recommendedSpecialty: parsedBrief.recommendedSpecialty,
+        urgencyDisclaimer:
+          validSeverity === 'HIGH'
+            ? 'Seek immediate medical evaluation if symptoms worsen.'
+            : 'Pre-consultation summary only; not a medical diagnosis.',
+      });
+
+      await loadHistory();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unexpected error occurred.');
     } finally {
       setLoading(false);
     }
-  }
+  };
 
-  async function handleBookDoctor(doc: (typeof SAMPLE_DOCTORS)[0]) {
-    if (!sessionId) return;
-    await client.models.Appointment.create({
-      doctorId: doc.id,
-      doctorName: doc.name,
-      preVisitSessionId: sessionId,
-      slotTime: doc.slot,
-      status: 'BOOKED',
-    });
-    setBookedDoctor(`${doc.name} (${doc.slot})`);
-  }
+  const handleDeleteSession = async (id: string) => {
+    try {
+      await client.models.PreVisitSession.delete({ id });
+      if (selectedSession?.id === id) setSelectedSession(null);
+      setHistoryList((prev) => prev.filter((item) => item.id !== id));
+    } catch (err) {
+      console.error('Failed to delete session:', err);
+    }
+  };
+
+  const urgencyBadge = (level?: string | null) => {
+    if (level === 'HIGH') return 'bg-red-100 text-red-800 border-red-300';
+    if (level === 'LOW') return 'bg-emerald-100 text-emerald-800 border-emerald-300';
+    return 'bg-amber-100 text-amber-800 border-amber-300';
+  };
 
   return (
-    <div className="min-h-screen bg-[#F4F8FB] text-[#082442]">
-      {/* Brand Top Accent Strip */}
-      <div className="h-1.5 w-full bg-gradient-to-r from-[#082442] via-[#0099D6] to-[#00B89C]" />
-
-      {/* Clean White Header Matching Logo Canvas */}
-      <header className="bg-white/95 backdrop-blur border-b border-slate-200/80 sticky top-0 z-10 shadow-xs">
-        <div className="max-w-6xl mx-auto px-6 py-3 flex flex-wrap justify-between items-center gap-4">
-          <div className="flex items-center gap-3.5">
-            <img
-              src="/logo.png"
-              alt="PreDoc AI"
-              className="h-11 w-11 object-contain rounded-xl bg-white p-0.5 border border-slate-100 shadow-2xs"
-            />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-extrabold tracking-tight text-[#082442]">
-                  PreDoc <span className="text-[#0099D6]">AI</span>
-                </h1>
-                <span className="text-[10px] font-bold uppercase tracking-wider bg-gradient-to-r from-[#0099D6]/10 to-[#00B89C]/15 text-[#082442] px-2.5 py-0.5 rounded-full border border-[#0099D6]/25">
-                  Powered by Bedrock
-                </span>
-              </div>
-              <p className="text-[11px] font-medium tracking-wide uppercase text-slate-500">
-                Pre-Visit Clinical Assistant &amp; Booking
-              </p>
+    <Authenticator
+      components={{
+        Header() {
+          return (
+            <div className="flex flex-col items-center pt-6 pb-2">
+              <img src="/logo.png" alt="PreDoc AI Logo" className="h-14 w-auto mb-2" />
+              <p className="text-sm text-slate-500">Clinical Pre-Consultation Assistant</p>
             </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold text-[#082442] bg-[#F4F8FB] border border-slate-200 px-3.5 py-1.5 rounded-full">
-              {user?.signInDetails?.loginId}
-            </span>
-            <button
-              onClick={signOut}
-              className="px-4 py-1.5 text-xs font-semibold text-white bg-[#082442] hover:bg-[#0099D6] rounded-lg transition shadow-2xs"
-            >
-              Sign out
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Split Workspace */}
-      <main className="max-w-6xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Patient Symptom Intake */}
-        <section className="lg:col-span-5 bg-white p-6 rounded-2xl shadow-sm border border-slate-200/90 space-y-5">
-          <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[#0099D6] bg-[#0099D6]/10 px-2.5 py-1 rounded-md">
-              Step 1 · Patient Intake
-            </span>
-            <h2 className="text-lg font-bold text-[#082442] mt-2">Describe Your Symptoms</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Share your symptoms below or pick a quick preset to generate a clinical summary.
-            </p>
-          </div>
-
-          {/* Quick Sample Presets */}
-          <div className="flex flex-wrap gap-2">
-            {QUICK_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => applyPreset(preset)}
-                className="text-xs font-semibold px-3 py-1.5 rounded-full bg-[#F4F8FB] text-[#082442] hover:bg-[#0099D6]/10 hover:text-[#0099D6] border border-slate-200 hover:border-[#0099D6]/40 transition"
-              >
-                + {preset.label}
-              </button>
-            ))}
-          </div>
-
-          <form onSubmit={handleGenerateBrief} className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wide text-[#082442] mb-1.5">
-                Symptoms *
-              </label>
-              <textarea
-                required
-                rows={3}
-                value={symptoms}
-                onChange={(e) => setSymptoms(e.target.value)}
-                placeholder="e.g., Persistent dry cough, mild fever in the evenings..."
-                className="w-full bg-[#F4F8FB] text-[#082442] placeholder:text-slate-400 border border-slate-300 rounded-xl p-3 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0099D6] focus:border-[#0099D6] transition"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wide text-[#082442] mb-1.5">
-                Duration *
-              </label>
-              <input
-                required
-                type="text"
-                value={duration}
-                onChange={(e) => setDuration(e.target.value)}
-                placeholder="e.g., 4 days"
-                className="w-full bg-[#F4F8FB] text-[#082442] placeholder:text-slate-400 border border-slate-300 rounded-xl p-3 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0099D6] focus:border-[#0099D6] transition"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wide text-[#082442] mb-1.5">
-                Allergies / Medical History (Optional)
-              </label>
-              <input
-                type="text"
-                value={history}
-                onChange={(e) => setHistory(e.target.value)}
-                placeholder="e.g., Penicillin allergy, mild asthma"
-                className="w-full bg-[#F4F8FB] text-[#082442] placeholder:text-slate-400 border border-slate-300 rounded-xl p-3 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0099D6] focus:border-[#0099D6] transition"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 bg-gradient-to-r from-[#082442] via-[#0077B6] to-[#0099D6] hover:from-[#0099D6] hover:to-[#00B89C] text-white text-sm font-bold rounded-xl shadow-sm transition-all disabled:opacity-50"
-            >
-              {loading ? 'Analyzing with Amazon Bedrock...' : 'Generate Doctor Brief & Questions'}
-            </button>
-          </form>
-        </section>
-
-        {/* Right Column: AI Clinical Output & Specialist Booking */}
-        <section className="lg:col-span-7 space-y-6">
-          {!brief ? (
-            <div className="bg-white p-10 rounded-2xl border border-dashed border-[#0099D6]/40 text-center space-y-3 shadow-2xs">
-              <img
-                src="/logo.png"
-                alt="PreDoc AI"
-                className="h-16 w-16 mx-auto object-contain opacity-90"
-              />
-              <h3 className="text-base font-bold text-[#082442]">
-                Your Pre-Consultation Brief Will Appear Here
-              </h3>
-              <p className="text-sm text-slate-500 max-w-md mx-auto">
-                Enter your symptoms on the left to generate a structured clinical brief, smart doctor questions, and specialist booking options.
-              </p>
-            </div>
-          ) : (
-            <div className="bg-white p-6 rounded-2xl shadow-sm border border-[#0099D6]/30 space-y-6">
-              <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-4">
+          );
+        },
+      }}
+    >
+      {({ signOut, user }) => (
+        <div className="min-h-screen bg-slate-50 text-slate-900">
+          {/* Top Navigation Bar */}
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
+            <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <img src="/logo.png" alt="PreDoc AI" className="h-9 w-auto" />
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#008F7A] bg-[#00B89C]/15 px-2.5 py-1 rounded-md">
-                    Step 2 · Clinical Output
-                  </span>
-                  <h2 className="text-lg font-bold text-[#082442] mt-1.5">
-                    AI Pre-Consultation Brief
-                  </h2>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <span className="px-3 py-1 text-xs font-bold rounded-full bg-amber-100 text-amber-900">
-                    Urgency: {brief.urgencyLevel}
-                  </span>
-                  <span className="px-3 py-1 text-xs font-bold rounded-full bg-[#0099D6]/15 text-[#082442]">
-                    {brief.recommendedSpecialty}
-                  </span>
+                  <h1 className="font-bold text-lg text-slate-900 leading-tight">PreDoc AI</h1>
+                  <p className="text-xs text-slate-500">{user?.signInDetails?.loginId}</p>
                 </div>
               </div>
 
-              <div className="bg-gradient-to-br from-[#F4F8FB] to-[#EBF7FC] p-4 rounded-xl border border-[#0099D6]/20">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-[#082442] mb-1.5">
-                  Doctor Clinical Summary
-                </h3>
-                <p className="text-sm text-slate-800 leading-relaxed">{brief.clinicalSummary}</p>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setActiveTab('new')}
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${
+                    activeTab === 'new'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  New Brief
+                </button>
+                <button
+                  onClick={() => {
+                    setActiveTab('history');
+                    loadHistory();
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition flex items-center gap-1.5 ${
+                    activeTab === 'history'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Patient History
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-800">
+                    {historyList.length}
+                  </span>
+                </button>
+                <button
+                  onClick={signOut}
+                  className="ml-2 px-3 py-1.5 rounded-lg text-sm text-slate-600 border border-slate-300 hover:bg-slate-100"
+                >
+                  Sign Out
+                </button>
               </div>
+            </div>
+          </header>
 
-              <div>
-                <h3 className="text-sm font-bold text-[#082442] mb-2.5">
-                  Smart Questions to Ask Your Doctor
-                </h3>
-                <ul className="space-y-2">
-                  {brief.suggestedQuestions?.map((q, idx) => (
-                    <li
-                      key={idx}
-                      className="flex items-start gap-2.5 text-sm text-slate-700 bg-[#F4F8FB] p-3 rounded-xl border border-slate-200/80"
-                    >
-                      <span className="w-5 h-5 rounded-full bg-gradient-to-br from-[#0099D6] to-[#00B89C] text-white text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
-                        {idx + 1}
-                      </span>
-                      <span>{q}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+          <main className="max-w-4xl mx-auto px-4 py-8">
+            {activeTab === 'new' ? (
+              <div className="space-y-6">
+                <form
+                  onSubmit={handleGenerate}
+                  className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4"
+                >
+                  <h2 className="text-xl font-semibold">Prepare Your Doctor Brief</h2>
 
-              <p className="text-xs text-slate-500 italic">
-                * Disclaimer: Generated by AI to organize your consultation; not a medical diagnosis.
-              </p>
-
-              {/* Specialist Booking Section */}
-              <div className="pt-5 border-t border-slate-200 space-y-4">
-                <h3 className="text-base font-bold text-[#082442]">
-                  Step 3 · Book Specialist (Brief Attached)
-                </h3>
-
-                {bookedDoctor ? (
-                  <div className="p-4 bg-[#00B89C]/15 border border-[#00B89C]/40 rounded-xl text-[#082442] text-sm font-semibold">
-                    Appointment confirmed with {bookedDoctor}. Your pre-visit brief has been attached for the doctor.
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">
+                      Current Symptoms *
+                    </label>
+                    <textarea
+                      required
+                      rows={3}
+                      value={symptoms}
+                      onChange={(e) => setSymptoms(e.target.value)}
+                      placeholder="e.g., Persistent dry cough, mild fever in the evenings, and fatigue..."
+                      className="w-full rounded-xl border border-slate-300 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                    {SAMPLE_DOCTORS.map((doc) => (
-                      <div
-                        key={doc.id}
-                        className="border border-slate-200 rounded-xl p-4 bg-[#F4F8FB]/80 hover:border-[#0099D6] transition flex flex-col justify-between space-y-3"
-                      >
-                        <div>
-                          <div className="flex justify-between items-start gap-1">
-                            <p className="font-bold text-sm text-[#082442]">{doc.name}</p>
-                            <span className="text-xs font-bold text-[#008F7A] bg-[#00B89C]/15 px-2 py-0.5 rounded">
-                              {doc.fee}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#0099D6] font-bold mt-0.5">{doc.specialty}</p>
-                          <p className="text-xs text-slate-500 mt-1">{doc.hospital}</p>
-                          <p className="text-xs text-[#082442] mt-2.5 font-medium bg-white px-2.5 py-1 rounded border border-slate-200">
-                            {doc.slot}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() => handleBookDoctor(doc)}
-                          className="w-full py-2 text-xs font-bold bg-[#00B89C] hover:bg-[#0099D6] text-white rounded-lg transition shadow-2xs"
-                        >
-                          Book &amp; Share Brief
-                        </button>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">
+                        Duration *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={duration}
+                        onChange={(e) => setDuration(e.target.value)}
+                        placeholder="e.g., 4 days"
+                        className="w-full rounded-xl border border-slate-300 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">
+                        Medical History / Allergies (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={medicalHistory}
+                        onChange={(e) => setMedicalHistory(e.target.value)}
+                        placeholder="e.g., Asthma, Penicillin allergy"
+                        className="w-full rounded-xl border border-slate-300 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-3 rounded-xl bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50 transition"
+                  >
+                    {loading ? 'Analyzing & Saving to History...' : 'Generate & Save Pre-Visit Brief'}
+                  </button>
+                </form>
+
+                {error && (
+                  <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
+                    {error}
+                  </div>
+                )}
+
+                {result && (
+                  <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                      <div>
+                        <span className="text-xs uppercase tracking-wider text-slate-500">
+                          Recommended Specialist
+                        </span>
+                        <h3 className="text-lg font-bold text-blue-700">
+                          {result.recommendedSpecialty}
+                        </h3>
                       </div>
-                    ))}
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-3 py-1 rounded-full text-xs font-semibold border ${urgencyBadge(
+                            result.urgencyLevel
+                          )}`}
+                        >
+                          Urgency: {result.urgencyLevel}
+                        </span>
+                        <span className="px-3 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
+                          Saved to History
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-700 mb-1">
+                        Clinical Summary for Doctor
+                      </h4>
+                      <p className="text-sm text-slate-700 leading-relaxed bg-slate-50 p-3 rounded-xl">
+                        {result.clinicalSummary}
+                      </p>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-700 mb-2">
+                        Smart Questions to Ask Your Doctor
+                      </h4>
+                      <ul className="list-disc pl-5 space-y-1.5 text-sm text-slate-700">
+                        {result.suggestedQuestions.map((q, idx) => (
+                          <li key={idx}>{q}</li>
+                        ))}
+                      </ul>
+                    </div>
                   </div>
                 )}
               </div>
-            </div>
-          )}
-        </section>
-      </main>
-    </div>
+            ) : (
+              /* Patient History Tab */
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-xl font-semibold">Your Consultation History</h2>
+                    <p className="text-sm text-slate-500">
+                      All past pre-visit briefs securely stored in your private health vault.
+                    </p>
+                  </div>
+                  <button
+                    onClick={loadHistory}
+                    className="px-3 py-1.5 text-sm rounded-lg border border-slate-300 bg-white hover:bg-slate-50"
+                  >
+                    Refresh
+                  </button>
+                </div>
+
+                {historyLoading ? (
+                  <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-500 text-sm">
+                    Loading your saved medical consultations...
+                  </div>
+                ) : historyList.length === 0 ? (
+                  <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center space-y-3">
+                    <p className="text-slate-600 text-sm">No saved consultations yet.</p>
+                    <button
+                      onClick={() => setActiveTab('new')}
+                      className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-medium"
+                    >
+                      Create Your First Brief
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {historyList.map((item) => {
+                      const isExpanded = selectedSession?.id === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"
+                        >
+                          <div
+                            onClick={() => setSelectedSession(isExpanded ? null : item)}
+                            className="p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-slate-900">
+                                  {item.recommendedSpecialty || 'General Consultation'}
+                                </span>
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${urgencyBadge(
+                                    item.severity
+                                  )}`}
+                                >
+                                  {item.severity || 'MODERATE'}
+                                </span>
+                              </div>
+                              <p className="text-sm text-slate-600 line-clamp-1">
+                                {item.symptoms} ({item.duration})
+                              </p>
+                              <p className="text-xs text-slate-400">
+                                {new Date(item.createdAt).toLocaleString()}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteSession(item.id);
+                                }}
+                                className="px-2.5 py-1 text-xs text-red-600 hover:bg-red-50 rounded-lg"
+                              >
+                                Delete
+                              </button>
+                              <span className="text-xs text-blue-600 font-medium">
+                                {isExpanded ? 'Hide' : 'View Brief'}
+                              </span>
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="px-4 pb-4 pt-2 border-t border-slate-100 bg-slate-50 space-y-3">
+                              <div>
+                                <h4 className="text-xs font-semibold uppercase text-slate-500 mb-1">
+                                  Clinical Summary
+                                </h4>
+                                <p className="text-sm text-slate-800">
+                                  {item.aiClinicalSummary}
+                                </p>
+                              </div>
+                              {item.patientQuestions && item.patientQuestions.length > 0 && (
+                                <div>
+                                  <h4 className="text-xs font-semibold uppercase text-slate-500 mb-1">
+                                    Doctor Questions
+                                  </h4>
+                                  <ul className="list-disc pl-5 text-sm text-slate-700 space-y-1">
+                                    {item.patientQuestions.map((q, i) => (
+                                      <li key={i}>{q}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </main>
+        </div>
+      )}
+    </Authenticator>
   );
 }
