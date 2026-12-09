@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --brand-navy: #082442;
+  --brand-cyan: #0099d6;
+  --brand-teal: #00b89c;
+}
+
+body {
+  background-color: #f4f8fb;
+  color: #082442;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+/* Custom Theme for AWS Amplify Authenticator Login Box */
+[data-amplify-authenticator] {
+  --amplify-colors-brand-primary-80: #0099d6;
+  --amplify-colors-brand-primary-90: #007fb3;
+  --amplify-colors-brand-primary-100: #082442;
+  --amplify-components-button-primary-background-color: #082442;
+  --amplify-components-button-primary-hover-background-color: #0099d6;
+  --amplify-components-tabs-item-active-border-color: #0099d6;
+  --amplify-components-tabs-item-active-color: #082442;
+  --amplify-radii-small: 0.75rem;
+  --amplify-radii-medium: 1rem;
+}
