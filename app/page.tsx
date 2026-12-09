@@ -41,7 +41,7 @@ export default function PreDocApp() {
     if (saved) {
       try {
         setPatientProfile(JSON.parse(saved));
-      } catch {}
+      } catch { }
     }
   }, []);
 
@@ -60,7 +60,7 @@ export default function PreDocApp() {
       patientProfile.weight && `Weight: ${patientProfile.weight}`,
       patientProfile.allergies && `Allergies: ${patientProfile.allergies}`,
       patientProfile.previousOperations &&
-        `Previous Operations / Conditions: ${patientProfile.previousOperations}`,
+      `Previous Operations / Conditions: ${patientProfile.previousOperations}`,
       medicalHistory && `Additional Notes: ${medicalHistory}`,
     ].filter(Boolean);
     return parts.length > 0 ? parts.join(' | ') : 'None reported';
@@ -105,7 +105,7 @@ export default function PreDocApp() {
       const { data, errors } = await client.queries.generatePreVisitBrief({
         symptoms,
         duration,
-        medicalHistory,
+        medicalHistory: buildCombinedHistory(),
       });
 
       if (errors || !data) {
@@ -201,12 +201,18 @@ export default function PreDocApp() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setActiveTab('new')}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${
-                    activeTab === 'new'
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${activeTab === 'new'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                    }`}
                 >
+                  <button
+                    type="button"
+                    onClick={() => setShowProfileModal(!showProfileModal)}
+                    className="px-3 py-1.5 rounded-lg text-sm font-medium border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                  >
+                    {patientProfile.age || patientProfile.bloodGroup ? 'Edit Health Profile' : '+ Health Profile (Optional)'}
+                  </button>
                   New Brief
                 </button>
                 <button
@@ -214,11 +220,10 @@ export default function PreDocApp() {
                     setActiveTab('history');
                     loadHistory();
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition flex items-center gap-1.5 ${
-                    activeTab === 'history'
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition flex items-center gap-1.5 ${activeTab === 'history'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                    }`}
                 >
                   Patient History
                   <span className="text-xs px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-800">
@@ -236,6 +241,124 @@ export default function PreDocApp() {
           </header>
 
           <main className="max-w-4xl mx-auto px-4 py-8">
+            {showProfileModal && (
+              <form
+                onSubmit={savePatientProfile}
+                className="mb-6 bg-white p-5 rounded-2xl shadow-sm border border-blue-200 space-y-4"
+              >
+                <div className="flex items-center justify-between border-b pb-2">
+                  <div>
+                    <h3 className="font-semibold text-slate-900">Patient Health Profile (Optional)</h3>
+                    <p className="text-xs text-slate-500">
+                      Saved automatically and shared with PreDoc AI during every consultation.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowProfileModal(false)}
+                    className="text-xs text-slate-500 hover:text-slate-800"
+                  >
+                    Close ✕
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Age</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 22 yrs"
+                      value={patientProfile.age}
+                      onChange={(e) => setPatientProfile({ ...patientProfile, age: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Gender</label>
+                    <select
+                      value={patientProfile.gender}
+                      onChange={(e) => setPatientProfile({ ...patientProfile, gender: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white"
+                    >
+                      <option value="">Select</option>
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Blood Group</label>
+                    <select
+                      value={patientProfile.bloodGroup}
+                      onChange={(e) => setPatientProfile({ ...patientProfile, bloodGroup: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white"
+                    >
+                      <option value="">Select</option>
+                      {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map((bg) => (
+                        <option key={bg} value={bg}>{bg}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Weight</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 65 kg"
+                      value={patientProfile.weight}
+                      onChange={(e) => setPatientProfile({ ...patientProfile, weight: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Known Allergies</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Penicillin, Peanuts, Dust (or None)"
+                      value={patientProfile.allergies}
+                      onChange={(e) => setPatientProfile({ ...patientProfile, allergies: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Previous Operations / Surgeries
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Appendectomy (2022), Knee surgery"
+                      value={patientProfile.previousOperations}
+                      onChange={(e) =>
+                        setPatientProfile({ ...patientProfile, previousOperations: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowProfileModal(false)}
+                    className="px-4 py-2 rounded-xl text-sm text-slate-600 hover:bg-slate-100"
+                  >
+                    Skip for Now
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700"
+                  >
+                    Save Profile
+                  </button>
+                </div>
+              </form>
+            )}
             {activeTab === 'new' ? (
               <div className="space-y-6">
                 <form
