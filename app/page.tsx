@@ -200,19 +200,22 @@ export default function PreDocApp() {
 
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
+                  onClick={() => setShowProfileModal(!showProfileModal)}
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${showProfileModal
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                >
+                  Profile
+                </button>
+                <button
                   onClick={() => setActiveTab('new')}
                   className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${activeTab === 'new'
                     ? 'bg-blue-600 text-white'
                     : 'text-slate-600 hover:bg-slate-100'
                     }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => setShowProfileModal(!showProfileModal)}
-                    className="px-3 py-1.5 rounded-lg text-sm font-medium border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-                  >
-                    {patientProfile.age || patientProfile.bloodGroup ? 'Edit Health Profile' : '+ Health Profile (Optional)'}
-                  </button>
                   New Brief
                 </button>
                 <button
