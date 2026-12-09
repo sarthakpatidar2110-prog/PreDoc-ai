@@ -25,6 +25,46 @@ export default function PreDocApp() {
   const [symptoms, setSymptoms] = useState('');
   const [duration, setDuration] = useState('');
   const [medicalHistory, setMedicalHistory] = useState('');
+  // Optional Patient Mini-Profile (6 fields)
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [patientProfile, setPatientProfile] = useState({
+    age: '',
+    gender: '',
+    bloodGroup: '',
+    weight: '',
+    allergies: '',
+    previousOperations: '',
+  });
+
+  useEffect(() => {
+    const saved = localStorage.getItem('predoc_patient_profile');
+    if (saved) {
+      try {
+        setPatientProfile(JSON.parse(saved));
+      } catch {}
+    }
+  }, []);
+
+  const savePatientProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    localStorage.setItem('predoc_patient_profile', JSON.stringify(patientProfile));
+    setShowProfileModal(false);
+  };
+
+  // Combines saved profile + current form input for Amazon Nova Lite
+  const buildCombinedHistory = () => {
+    const parts = [
+      patientProfile.age && `Age: ${patientProfile.age}`,
+      patientProfile.gender && `Gender: ${patientProfile.gender}`,
+      patientProfile.bloodGroup && `Blood Group: ${patientProfile.bloodGroup}`,
+      patientProfile.weight && `Weight: ${patientProfile.weight}`,
+      patientProfile.allergies && `Allergies: ${patientProfile.allergies}`,
+      patientProfile.previousOperations &&
+        `Previous Operations / Conditions: ${patientProfile.previousOperations}`,
+      medicalHistory && `Additional Notes: ${medicalHistory}`,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(' | ') : 'None reported';
+  };
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<BriefResult | null>(null);
   const [error, setError] = useState('');
