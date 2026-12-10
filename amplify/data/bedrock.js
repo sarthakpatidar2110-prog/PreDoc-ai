@@ -1,3 +1,5 @@
+JavaScript
+Bedrock · JS
 // AppSync JS resolver for generatePreVisitBrief.
 // Calls Amazon Nova Lite through the Bedrock *Converse* API.
 // (The request body below is Converse-format, so it must go to /converse, not /invoke.)
@@ -68,12 +70,8 @@ export function response(ctx) {
       ? parsed.output.message.content
       : [];
 
-  let rawText = '';
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] && content[i].text) {
-      rawText += content[i].text;
-    }
-  }
+  // AppSync JS resolvers do not allow for/while loops or ++, so use map/join.
+  const rawText = content.map((part) => (part && part.text ? part.text : '')).join('');
 
   const cleaned = rawText.replaceAll('```json', '').replaceAll('```', '').trim();
   const startIdx = cleaned.indexOf('{');
