@@ -1,5 +1,4 @@
-JavaScript
-Bedrock · JS
+
 // AppSync JS resolver for generatePreVisitBrief.
 // Calls Amazon Nova Lite through the Bedrock *Converse* API.
 // (The request body below is Converse-format, so it must go to /converse, not /invoke.)
